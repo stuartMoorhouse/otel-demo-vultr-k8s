@@ -1,0 +1,10 @@
+# OpenTelemetry Demo Helm Values
+# Minimal overrides — only LoadBalancer config for frontend-proxy.
+# IP restriction is injected via Terraform 'set' blocks in helm_release.
+
+components:
+  frontendProxy:
+    service:
+      type: LoadBalancer
+    ingress:
+      enabled: false

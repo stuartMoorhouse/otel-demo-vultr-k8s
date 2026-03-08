@@ -1,0 +1,5 @@
+region      = "ewr"
+prefix      = "otel-demo"
+node_plan   = "vc2-4c-8gb"
+node_count  = 2
+k8s_version = "v1.32.9+3"
