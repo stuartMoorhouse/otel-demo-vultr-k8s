@@ -6,8 +6,8 @@ set -euo pipefail
 NAMESPACE="otel-demo"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_JSON="${SCRIPT_DIR}/../shared/env.json"
-LB_TIMEOUT=300  # 5 minutes
-LB_INTERVAL=10
+PORT=8080
+PF_PID=""
 PASS_COUNT=0
 FAIL_COUNT=0
 
@@ -30,6 +30,14 @@ fail() {
 info() {
     printf "${YELLOW}INFO${NC} %s\n" "$1"
 }
+
+cleanup() {
+    if [[ -n "$PF_PID" ]] && kill -0 "$PF_PID" 2>/dev/null; then
+        kill "$PF_PID" 2>/dev/null || true
+        wait "$PF_PID" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
 
 # ---------- 1. VKE cluster with 2 healthy nodes ----------
 check_nodes() {
@@ -72,24 +80,31 @@ check_pods() {
     fi
 }
 
-# ---------- 3-6. Service URLs via LoadBalancer ----------
-get_lb_ip() {
-    local ip=""
+# ---------- 3-5. Service URLs via port-forward ----------
+start_port_forward() {
+    info "Starting port-forward to frontend-proxy on port ${PORT}..."
+
+    # Kill any existing port-forward on this port
+    if lsof -i ":${PORT}" &>/dev/null; then
+        info "Port ${PORT} already in use, attempting to use existing connection"
+        return 0
+    fi
+
+    kubectl port-forward -n "$NAMESPACE" svc/frontend-proxy "${PORT}:8080" &>/dev/null &
+    PF_PID=$!
+
+    # Wait for port-forward to be ready
     local elapsed=0
-
-    info "Waiting for LoadBalancer IP (timeout ${LB_TIMEOUT}s)..."
-    while [[ $elapsed -lt $LB_TIMEOUT ]]; do
-        ip=$(kubectl get svc -n "$NAMESPACE" \
-            -l app.kubernetes.io/component=frontendProxy \
-            -o jsonpath='{.items[0].status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
-
-        if [[ -n "$ip" ]]; then
-            echo "$ip"
+    while [[ $elapsed -lt 30 ]]; do
+        if lsof -i ":${PORT}" &>/dev/null; then
+            info "Port-forward ready on localhost:${PORT}"
             return 0
         fi
-        sleep "$LB_INTERVAL"
-        elapsed=$((elapsed + LB_INTERVAL))
+        sleep 1
+        elapsed=$((elapsed + 1))
     done
+
+    fail "Port-forward failed to start within 30s"
     return 1
 }
 
@@ -107,12 +122,11 @@ check_url() {
 }
 
 check_services() {
-    local ip
-    ip=$(get_lb_ip) || { fail "LoadBalancer IP not assigned within ${LB_TIMEOUT}s"; return; }
+    start_port_forward || return
 
-    FRONTEND_URL="http://${ip}:8080/"
-    JAEGER_URL="http://${ip}:8080/jaeger/ui/"
-    GRAFANA_URL="http://${ip}:8080/grafana/"
+    FRONTEND_URL="http://localhost:${PORT}/"
+    JAEGER_URL="http://localhost:${PORT}/jaeger/ui/"
+    GRAFANA_URL="http://localhost:${PORT}/grafana/"
 
     # 3. Frontend
     check_url "Frontend" "$FRONTEND_URL"
@@ -129,7 +143,7 @@ check_loadgenerator() {
     info "Checking load generator pod..."
     local lg_status
     lg_status=$(kubectl get pods -n "$NAMESPACE" --no-headers \
-        -l app.kubernetes.io/component=loadgenerator 2>/dev/null | head -1 || true)
+        -l app.kubernetes.io/component=load-generator 2>/dev/null | head -1 || true)
 
     if echo "$lg_status" | grep -q 'Running'; then
         pass "Load generator is Running"

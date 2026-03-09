@@ -1,10 +1,25 @@
 # OpenTelemetry Demo Helm Values
-# Minimal overrides — only LoadBalancer config for frontend-proxy.
-# IP restriction is injected via Terraform 'set' blocks in helm_release.
+# Minimal overrides — default ClusterIP service, access via kubectl port-forward.
 
 components:
-  frontendProxy:
-    service:
-      type: LoadBalancer
+  frontend-proxy:
     ingress:
+      enabled: false
+  # Next.js 16 binds to 127.0.0.1 by default — must set HOSTNAME=0.0.0.0
+  # so the Envoy frontend-proxy can reach it.
+  frontend:
+    envOverrides:
+      - name: HOSTNAME
+        value: "0.0.0.0"
+
+# Disable Grafana sidecar containers (grafana-sc-dashboard, grafana-sc-datasources,
+# grafana-sc-alerts). They CrashLoop on VKE and are redundant — dashboards and
+# datasources are already provisioned via mounted ConfigMaps.
+grafana:
+  sidecar:
+    dashboards:
+      enabled: false
+    datasources:
+      enabled: false
+    alerts:
       enabled: false

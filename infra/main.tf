@@ -9,17 +9,9 @@ terraform {
       source  = "hashicorp/helm"
       version = "~> 2.0"
     }
-    http = {
-      source  = "hashicorp/http"
-      version = "~> 3.0"
-    }
     null = {
       source  = "hashicorp/null"
       version = "~> 3.0"
-    }
-    kubernetes = {
-      source  = "hashicorp/kubernetes"
-      version = "~> 2.0"
     }
     local = {
       source  = "hashicorp/local"
@@ -41,22 +33,7 @@ provider "helm" {
   }
 }
 
-provider "kubernetes" {
-  host                   = local.kube_host
-  client_certificate     = local.kube_client_cert
-  client_key             = local.kube_client_key
-  cluster_ca_certificate = local.kube_ca_cert
-}
-
-# ---------- IP detection ----------
-
-data "http" "my_ip" {
-  url = "https://checkip.amazonaws.com"
-}
-
 locals {
-  my_ip = "${trimspace(data.http.my_ip.response_body)}/32"
-
   # Decode VKE kubeconfig (Vultr returns it base64-encoded)
   kubeconfig_raw  = base64decode(vultr_kubernetes.cluster.kube_config)
   kubeconfig_yaml = yamldecode(local.kubeconfig_raw)
@@ -84,6 +61,36 @@ resource "vultr_kubernetes" "cluster" {
   }
 }
 
+# ---------- Wait for cluster API ----------
+# VKE reports "created" before the API endpoint accepts connections.
+# Poll until the API responds before proceeding.
+
+resource "null_resource" "wait_for_api" {
+  depends_on = [vultr_kubernetes.cluster]
+
+  triggers = {
+    cluster_id = vultr_kubernetes.cluster.id
+  }
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/bash", "-c"]
+    command     = <<-EOT
+      set -euo pipefail
+      echo "Waiting for VKE API to become reachable..."
+      for i in $(seq 1 60); do
+        if curl -sk --max-time 5 "${local.kube_host}/version" &>/dev/null; then
+          echo "VKE API is ready."
+          exit 0
+        fi
+        echo "  Attempt $i/60 — not ready yet..."
+        sleep 10
+      done
+      echo "ERROR: VKE API did not become reachable within 10 minutes."
+      exit 1
+    EOT
+  }
+}
+
 # ---------- Kubeconfig merge ----------
 
 resource "local_file" "vke_kubeconfig" {
@@ -93,7 +100,7 @@ resource "local_file" "vke_kubeconfig" {
 }
 
 resource "null_resource" "kubeconfig_merge" {
-  depends_on = [local_file.vke_kubeconfig]
+  depends_on = [local_file.vke_kubeconfig, null_resource.wait_for_api]
 
   triggers = {
     cluster_id = vultr_kubernetes.cluster.id
@@ -115,8 +122,8 @@ resource "null_resource" "kubeconfig_merge" {
         cp "$KUBECONFIG_FILE" "$KUBECONFIG_FILE.bak"
       fi
 
-      # Merge kubeconfigs
-      KUBECONFIG="$KUBECONFIG_FILE:$TEMP_FILE" kubectl config view --flatten > "$KUBECONFIG_DIR/config.merged"
+      # Merge kubeconfigs (VKE first so its "admin" user creds take priority)
+      KUBECONFIG="$TEMP_FILE:$KUBECONFIG_FILE" kubectl config view --flatten > "$KUBECONFIG_DIR/config.merged"
       mv "$KUBECONFIG_DIR/config.merged" "$KUBECONFIG_FILE"
       chmod 600 "$KUBECONFIG_FILE"
 
@@ -144,27 +151,5 @@ resource "helm_release" "otel_demo" {
     file("${path.module}/../config/helm-values.yaml")
   ]
 
-  depends_on = [vultr_kubernetes.cluster]
-}
-
-# ---------- IP-restrict the LoadBalancer ----------
-# The OTel demo chart doesn't template loadBalancerSourceRanges,
-# so we patch the service after Helm deploys it.
-
-resource "null_resource" "lb_ip_restrict" {
-  depends_on = [helm_release.otel_demo, null_resource.kubeconfig_merge]
-
-  triggers = {
-    my_ip = local.my_ip
-  }
-
-  provisioner "local-exec" {
-    interpreter = ["/bin/bash", "-c"]
-    command     = <<-EOT
-      set -euo pipefail
-      kubectl patch svc otel-demo-frontendproxy -n otel-demo \
-        --type merge \
-        -p '{"spec":{"loadBalancerSourceRanges":["${local.my_ip}"]}}'
-    EOT
-  }
+  depends_on = [null_resource.wait_for_api]
 }

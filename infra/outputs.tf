@@ -9,12 +9,7 @@ output "cluster_endpoint" {
   sensitive   = true
 }
 
-output "frontend_proxy_note" {
-  description = "How to get the frontend-proxy LoadBalancer IP"
-  value       = "Run: kubectl -n otel-demo get svc otel-demo-frontendproxy -o jsonpath='{.status.loadBalancer.ingress[0].ip}' then open http://<IP>:8080"
-}
-
-output "my_ip" {
-  description = "Detected public IP used for LoadBalancer source range restriction"
-  value       = local.my_ip
+output "access_note" {
+  description = "How to access the OTel demo UIs"
+  value       = "Run: ./scripts/get-urls.sh (starts port-forward and prints localhost URLs)"
 }
